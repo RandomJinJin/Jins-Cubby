@@ -11,18 +11,9 @@
  */
 
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import { DISC, type TimelineModel } from '../lib/timeline-model';
-import {
-  buildLabelTexture,
-  buildRecordMaps,
-  buildStudioEnv,
-  buildYearPlate,
-} from '../lib/vinyl-texture';
+import { buildYearPlate } from '../lib/vinyl-texture';
 
 /** 全部可调参数集中在这里 */
 export const STAGE = {
@@ -31,11 +22,11 @@ export const STAGE = {
      * 机位坐标（世界坐标）。唱片半径 = 1、盘面在 y = 0、圆心在原点。
      * 当前 ≈ 偏右 31.7°、离盘心 1.98、俯角 12°。
      */
-    position: [0.514, 0.262, 1.494] as [number, number, number],
+    position: [1, 0.7, 1.494] as [number, number, number],
     /**
      * 视线落点（世界坐标）。只改它是原地摇镜头（相机不动，画面转）。
      */
-    target: [0.284, 0.05, -0.068] as [number, number, number],
+    target: [0.5, 0.05, -0.068] as [number, number, number],
     /**
      * 整机平移（世界向量）：同时加到 position 与 target 上 ——
      * 相当于把整台相机连人带三脚架一起搬走，视角方向不变。
@@ -136,18 +127,77 @@ export const STAGE = {
     /** 离地高度，压住和盘面的 z-fighting */
     lift: 0.002,
   },
-  dof: {
+  /**
+   * 丝网印刷三色版：整套画面只用这三块颜色。
+   * 纸白 = 背景与高光（留白），中灰 = 金属与过渡，墨黑 = 黑胶与暗部。
+   */
+  ink: {
+    paper: 0xf5f4f1,
+    mid: 0x8a8880,
+    black: 0x1a1a1a,
+    /** 墨黑再压一档，给盘缘和最深处的暗部 */
+    deep: 0x0e0e0e,
+  },
+  light: {
+    /**
+     * 主光：画面里**唯一**能定方向的灯。它的位置决定明暗分界线落在哪。
+     * 强度只影响亮面能不能顶到纸白（NoToneMapping 下 >1 直接截断成纯白）。
+     */
+    key: {
+      position: [-1.9, 3.1, 2.2] as [number, number, number],
+      /**
+       * 注意 toon 的亮度要除以 π（Lambert BRDF），所以想顶到纸白得给到 3 左右。
+       * 低于 2 亮面就永远到不了纯白，整块会发灰。
+       */
+      intensity: 3,
+    },
+    /** 环境托底：让暗部不死黑。给多了色阶就糊，0.35 上下即可 */
+    ambient: 0.35,
+  },
+  /**
+   * 盘面：纸白填充 + 墨线轮廓，像从纸上「留」出来的一块。
+   *
+   * 黑胶不再是一块墨饼，整块盘面跟背景同色，只靠一圈墨线定形；
+   * 底下一层实心黑稍微错开一点露出来，就是「印版没对准」的那道影子 ——
+   * 既交代了唱片的厚度，也替代了刚删掉的高光去撑住这块白。
+   */
+  discFace: {
+    /** 盘面填充色：直接用背景色 */
+    fill: 0xf5f4f1,
+    /** 外轮廓线宽（世界单位，唱片半径 = 1）：0.008 ≈ 3px */
+    contour: 0.008,
+    /** 错影：一块比盘面略大的实心黑，往右下错开，只露出一道弯月 */
+    shadow: {
+      enabled: true,
+      /**
+       * 地面坐标偏移 [x, z]：正 x 往画面右、正 z 朝镜头。
+       * z 不能给大 —— 机位贴着地面看，纵向一点点偏移就会被放大成一条粗边。
+       */
+      offset: [0.0095, 0.0045] as [number, number],
+      /** 比盘面大出多少，保证整圈都有边可以露 */
+      grow: 0.004,
+      color: 0x1a1a1a,
+      /** 离盘面的高度：压到顶面之下，被白盘盖住大半 */
+      y: -0.0012,
+    },
+  },
+  /**
+   * 第二块印版：1px 墨线。
+   *
+   * 丝网印刷的轮廓是「另外压上去的一块版」，不是渲染算出来的边缘：
+   * 唱臂是纸白的，盘面现在也是纸白的，两者叠在一起全靠这条线分开。
+   */
+  outline: {
     enabled: true,
-    /** 越大景深越浅 */
-    aperture: 0.0011,
-    /** 最大模糊半径（屏幕比例） */
-    maxBlur: 0.0075,
+    /**
+     * 描边厚度（世界单位，唱片半径 = 1）。
+     * 当前机位下 1 个屏幕像素 ≈ 0.0015，所以这个数就是「1px」。
+     */
+    width: 0.0016,
   },
   palette: {
     /** 画布底色（没有台面，这就是背景） */
     backdrop: 0xf5f4f1,
-    fogNear: 2.9,
-    fogFar: 8.5,
   },
 } as const;
 
@@ -196,7 +246,47 @@ function rod(a: THREE.Vector3, b: THREE.Vector3, radius: number, mat: THREE.Mate
   return mesh;
 }
 
+/**
+ * 墨线描边：把网格沿法线整体吹胀一圈、只画**背面**。
+ * 正面的实体把中间盖住，露在剪影外面的那一圈就是线。
+ *
+ * 为什么不用 EdgesGeometry：那只画折角 —— 圆柱侧面相邻面的夹角才十几度，
+ * 一条边都不会生成，唱臂会变成几个孤零零的圆环。吹胀法给的是真剪影，
+ * 圆柱、球、盒、锥全都吃，宽窄还只跟一个数有关。
+ */
+function addInkHull(mesh: THREE.Mesh, thickness: number) {
+  const source = mesh.geometry;
+  if (!source.getAttribute('normal')) return null;
 
+  const geo = source.clone();
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const nrm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    pos.setXYZ(
+      i,
+      pos.getX(i) + nrm.getX(i) * thickness,
+      pos.getY(i) + nrm.getY(i) * thickness,
+      pos.getZ(i) + nrm.getZ(i) * thickness,
+    );
+  }
+  pos.needsUpdate = true;
+
+  const hull = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({
+      color: STAGE.ink.deep,
+      side: THREE.BackSide,
+      toneMapped: false,
+      fog: false,
+    }),
+  );
+  hull.castShadow = false;
+  hull.receiveShadow = false;
+
+  // 挂成子节点：父级的位移、旋转、缩放全部继承，轮廓永远贴着实体走
+  mesh.add(hull);
+  return hull;
+}
 
 /* -------------------------------------------------------- 唱臂落点反解 */
 
@@ -230,22 +320,6 @@ function armPose(radius: number) {
   };
 }
 
-/* ------------------------------------------------------------ 摄影棚环境 */
-
-function buildEnvironment(renderer: THREE.WebGLRenderer) {
-  const canvas = buildStudioEnv();
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.mapping = THREE.EquirectangularReflectionMapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-  const env = pmrem.fromEquirectangular(texture).texture;
-  texture.dispose();
-  pmrem.dispose();
-  return env;
-}
-
 /* ------------------------------------------------------------------- 主入口 */
 
 export function mountTimelineStage(
@@ -267,9 +341,11 @@ export function mountTimelineStage(
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.setClearColor(STAGE.palette.backdrop, 1);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  // 硬边阴影：2D 化之后影子的边缘要「切」出来，不能是软的
+  renderer.shadowMap.type = THREE.BasicShadowMap;
+  // 关键：不做色调映射。ACES 会把纯黑抬成灰、纯白压成米黄，
+  // 而丝网印刷要的就是「贴上去就这色」，所以直接线性输出。
+  renderer.toneMapping = THREE.NoToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const canvas = renderer.domElement;
@@ -283,9 +359,7 @@ export function mountTimelineStage(
   };
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(STAGE.palette.backdrop, STAGE.palette.fogNear, STAGE.palette.fogFar);
-  scene.environment = buildEnvironment(renderer);
-  scene.environmentIntensity = 0.92;
+  // 不用环境贴图：IBL 那层反射正是「写实感」的来源，2D 化之后一个像素都不要
 
   const camera = new THREE.PerspectiveCamera(34, 1, STAGE.camera.near, STAGE.camera.far);
 
@@ -338,8 +412,6 @@ export function mountTimelineStage(
   placeCamera();
 
   /* ---------------- 材质 ---------------- */
-  const ringRadii = model.rings.map((r) => r.radius);
-  const maps = buildRecordMaps(ringRadii);
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   const toTexture = (el: HTMLCanvasElement, srgb: boolean) => {
@@ -350,58 +422,39 @@ export function mountTimelineStage(
   };
 
   /**
-   * 沟槽法线同时喂给 base 与 clearcoat 两层：
-   * 黑胶的沟槽其实只在清漆层的反光里才读得出来，只改基色层是看不见的。
+   * 三阶色阶：N·L 被量化成 暗 / 中 / 亮 三档。
+   * NearestFilter 是关键 —— 要的是硬台阶，不能让采样把它插值回渐变。
    */
-  const grooveNormal = toTexture(maps.normal, false);
+  const toonRamp = (a: number, b: number, c: number) => {
+    const data = new Uint8Array([a, b, c].map((v) => Math.round(v * 255)));
+    const tex = new THREE.DataTexture(data, 3, 1, THREE.RedFormat);
+    tex.minFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  /** 0.26 = 暗部、0.6 = 中间调、1 = 亮面 */
+  const toonMap = toonRamp(0.26, 0.6, 1);
 
-  const vinylTop = new THREE.MeshPhysicalMaterial({
-    // 底色交给贴图（近乎纯黑），clearcoat 才是盘面反光的来源
-    color: 0xffffff,
-    map: toTexture(maps.color, true),
-    roughnessMap: toTexture(maps.roughness, false),
-    roughness: 0.62,
-    metalness: 0,
-    normalMap: grooveNormal,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-    clearcoat: 1,
-    clearcoatRoughness: 0.14,
-    clearcoatNormalMap: grooveNormal,
-    clearcoatNormalScale: new THREE.Vector2(0.6, 0.6),
-    envMapIntensity: 1.15,
-  });
+  /**
+   * 盘面：一块跟背景同色的纸白，**完全不吃光**。
+   * 原来那块墨底贴图撤掉了 —— 现在盘面是留白，体积交给墨线和错影。
+   */
+  const vinylTop = new THREE.MeshBasicMaterial({ color: STAGE.discFace.fill });
 
-  const vinylEdge = new THREE.MeshPhysicalMaterial({
-    color: 0x0b0b0d,
-    roughness: 0.34,
-    metalness: 0,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.2,
-    envMapIntensity: 1.1,
-  });
+  const vinylEdge = new THREE.MeshBasicMaterial({ color: STAGE.ink.deep });
 
-  const ivory = new THREE.MeshPhysicalMaterial({
-    color: 0xf1ede4,
-    roughness: 0.44,
-    metalness: 0,
-    clearcoat: 0.4,
-    clearcoatRoughness: 0.45,
-    envMapIntensity: 0.85,
-  });
-
-  const brushed = new THREE.MeshPhysicalMaterial({
-    color: 0xb9b5ac,
-    roughness: 0.32,
-    metalness: 1,
-    envMapIntensity: 1.15,
-  });
-
-  const darkMetal = new THREE.MeshPhysicalMaterial({
-    color: 0x2b2a27,
-    roughness: 0.36,
-    metalness: 0.85,
-    envMapIntensity: 0.9,
-  });
+  /** 唱臂：三阶 toon，靠硬边色块交代圆柱的体积 */
+  const ivory = new THREE.MeshToonMaterial({ color: STAGE.ink.paper, gradientMap: toonMap });
+  const brushed = new THREE.MeshToonMaterial({ color: STAGE.ink.mid, gradientMap: toonMap });
+  const darkMetal = new THREE.MeshToonMaterial({ color: STAGE.ink.black, gradientMap: toonMap });
+  /**
+   * 唱针底座的两块墨：底盘与柱身环。
+   * 柱身和柱顶回纸白，底座就只剩「黑底盘 + 白柱」两层 ——
+   * 灰不再出现在这块区域里，深浅全靠黑白直接对切。
+   */
+  const baseInk = new THREE.MeshToonMaterial({ color: STAGE.ink.black, gradientMap: toonMap });
 
   // 场景里只有唱片与唱臂：不要台面、不要接地阴影，背景交给渲染器纯色
 
@@ -433,12 +486,56 @@ export function mountTimelineStage(
   under.position.y = -DISC.thickness;
   discGroup.add(under);
 
+  /**
+   * 盘面：一块跟背景同色的纸白，只靠一圈墨线定形。
+   * 「黑胶」这个概念现在全靠线和影撑住 —— 盘面本身是留白。
+   */
   const topGeo = new THREE.CircleGeometry(0.9955, 256);
   topGeo.rotateX(-Math.PI / 2);
   const top = new THREE.Mesh(topGeo, vinylTop);
   top.position.y = 0.0004;
   top.receiveShadow = true;
   discGroup.add(top);
+
+  // 外轮廓：压在盘面之上的一圈墨环，宽度由 discFace.contour 决定
+  if (STAGE.discFace.contour > 0) {
+    const outerEdge = 1.0;
+    const contourGeo = new THREE.RingGeometry(
+      outerEdge - STAGE.discFace.contour,
+      outerEdge,
+      256,
+      1,
+    );
+    contourGeo.rotateX(-Math.PI / 2);
+    const contour = new THREE.Mesh(
+      contourGeo,
+      new THREE.MeshBasicMaterial({
+        color: STAGE.ink.black,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    contour.position.y = 0.0009;
+    contour.renderOrder = 6;
+    discGroup.add(contour);
+  }
+
+  /**
+   * 错影：一块比盘面略大的实心黑，往画面右下错开一点点。
+   * 大部分被纸白盖住，只在一侧露出一道弯月 —— 那是「第二块版没对准」
+   * 的痕迹，也是这块白盘唯一的重量来源（影子不进 discGroup，不跟着转）。
+   */
+  if (STAGE.discFace.shadow.enabled) {
+    const { offset, grow, color, y } = STAGE.discFace.shadow;
+    const shadowGeo = new THREE.CircleGeometry(RIM + grow, 220).rotateX(-Math.PI / 2);
+    const shadow = new THREE.Mesh(
+      shadowGeo,
+      new THREE.MeshBasicMaterial({ color, toneMapped: false, fog: false }),
+    );
+    shadow.position.set(offset[0], y, offset[1]);
+    scene.add(shadow);
+  }
 
   /* ---------------- 年轮 ---------------- */
   interface RingView {
@@ -463,10 +560,10 @@ export function mountTimelineStage(
       const mesh = new THREE.Mesh(
         geo,
         new THREE.MeshBasicMaterial({
-          color: 0xfff6ec,
+          // 盘面现在是纸白，年轮反过来成为「墨线」：印上去的深色，不是发光
+          color: STAGE.ink.black,
           transparent: true,
           opacity,
-          blending: THREE.AdditiveBlending,
           depthWrite: false,
           toneMapped: false,
         }),
@@ -486,18 +583,16 @@ export function mountTimelineStage(
 
   /* ---------------- 事件刻度：每条内容在年轮上的一道刻痕 ---------------- */
   const tickIdle = new THREE.MeshBasicMaterial({
-    color: 0xfff4e6,
+    color: STAGE.ink.black,
     transparent: true,
-    opacity: 0.16,
-    blending: THREE.AdditiveBlending,
+    opacity: 0.32,
     depthWrite: false,
     toneMapped: false,
   });
   const tickActive = new THREE.MeshBasicMaterial({
-    color: 0xfff4e6,
+    color: STAGE.ink.black,
     transparent: true,
-    opacity: 0.78,
-    blending: THREE.AdditiveBlending,
+    opacity: 0.85,
     depthWrite: false,
     toneMapped: false,
   });
@@ -524,35 +619,58 @@ export function mountTimelineStage(
     return mesh;
   });
 
-  /* ---------------- 中心 label：不跟着转 ---------------- */
-  const label = buildLabelTexture();
-  const labelTex = toTexture(label.canvas, true);
-  label.ready.then(() => {
-    labelTex.needsUpdate = true;
-    needsRender = true;
-  });
+  /**
+   * 中心：不再放头像，只留一个轴孔和一圈 label 细线。
+   * 拾取照旧按 DISC.label 的半径判定，所以点中心播放/暂停的行为没变 ——
+   * 只是这块区域从此是空的。
+   */
+  const spindle = new THREE.Group();
+  spindle.position.y = 0.0012;
+  scene.add(spindle);
 
-  const labelMesh = new THREE.Mesh(
-    new THREE.CircleGeometry(DISC.label, 128).rotateX(-Math.PI / 2),
-    new THREE.MeshPhysicalMaterial({
-      map: labelTex,
-      roughness: 0.72,
-      metalness: 0,
-      clearcoat: 0.18,
-      clearcoatRoughness: 0.6,
-      envMapIntensity: 0.55,
+  const spindleHole = new THREE.Mesh(
+    new THREE.CircleGeometry(0.012, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: STAGE.ink.black, toneMapped: false }),
+  );
+  spindleHole.position.y = 0.0004;
+  spindleHole.renderOrder = 6;
+  spindle.add(spindleHole);
+
+  const spindleRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.026, 0.0295, 96).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: STAGE.ink.black,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      toneMapped: false,
     }),
   );
-  labelMesh.position.y = 0.0016;
-  labelMesh.receiveShadow = true;
-  scene.add(labelMesh);
+  spindleRing.position.y = 0.0003;
+  spindleRing.renderOrder = 6;
+  spindle.add(spindleRing);
+
+  // label 边界的细圈：把盘面分出内外两层，不然中间一片白会显得空
+  const labelRing = new THREE.Mesh(
+    new THREE.RingGeometry(DISC.label - 0.0022, DISC.label, 160).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: STAGE.ink.black,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  );
+  labelRing.position.y = 0.0011;
+  labelRing.renderOrder = 6;
+  scene.add(labelRing);
 
   /* ---------------- 唱臂 ---------------- */
   const armRoot = new THREE.Group();
   armRoot.position.set(PIVOT.x, 0, PIVOT.y);
   scene.add(armRoot);
 
-  const pivotPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.158, 0.05, 56), brushed);
+  const pivotPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.158, 0.05, 56), baseInk);
   pivotPlate.position.y = -DISC.thickness + 0.025;
   pivotPlate.castShadow = true;
   pivotPlate.receiveShadow = true;
@@ -572,7 +690,11 @@ export function mountTimelineStage(
   housingCap.castShadow = true;
   armRoot.add(housingCap);
 
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.0765, 0.008, 12, 48), brushed);
+  /**
+   * 柱身根部这道环收回墨黑：柱身是纸白，环再白就看不见了。
+   * 黑环压在白柱底端，正好接住黑底盘的轮廓，也给白柱画一道下缘。
+   */
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.0765, 0.008, 12, 48), baseInk);
   collar.rotation.x = Math.PI / 2;
   collar.position.y = 0.014;
   armRoot.add(collar);
@@ -581,7 +703,7 @@ export function mountTimelineStage(
   const armRotor = new THREE.Group();
   armRoot.add(armRotor);
 
-  const gimbal = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.028, 40), brushed);
+  const gimbal = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.028, 40), darkMetal);
   gimbal.position.y = 0.1075;
   gimbal.castShadow = true;
   armRotor.add(gimbal);
@@ -639,6 +761,35 @@ export function mountTimelineStage(
     14,
   );
   armRotor.add(counterRod);
+
+  /**
+   * 第二块版：给整条唱臂描一圈墨线。
+   * 唱臂是纸白的，背景也是纸白的，没有这条线它就会糊在背景里。
+   * 平衡锤、唱头这些已经接近墨黑的零件照样加 —— 只是看不见，不碍事。
+   */
+  if (STAGE.outline.enabled) {
+    /**
+     * 第二个数是这一件的线宽倍率。
+     * 针杆只有 r≈0.003（约 2px），按满宽描边会直接糊成一根黑棍，
+     * 所以细杆类收窄到一半，让线压在它自己身上而不是盖住它。
+     */
+    const parts: Array<[THREE.Mesh, number]> = [
+      [pivotPlate, 1],
+      [housing, 1],
+      [housingCap, 1],
+      [collar, 0.8],
+      [gimbal, 0.9],
+      [tube, 1],
+      [headshell, 1],
+      [headshellLip, 1],
+      [cartridge, 1],
+      [cantilever, 0.5],
+      [stylusTip, 0.6],
+      [counterweight, 1],
+      [counterRod, 0.8],
+    ];
+    for (const [part, scale] of parts) addInkHull(part, STAGE.outline.width * scale);
+  }
 
   /* ---------------- 年份：躺在地面上的那块黑字 ---------------- */
 
@@ -799,9 +950,14 @@ export function mountTimelineStage(
   let yearAnim = 1;
   let yearValue = model.rings[0]?.year ?? 0;
 
-  /* ---------------- 灯光 ---------------- */
-  const key = new THREE.DirectionalLight(0xfff4e6, 3.2);
-  key.position.set(-1.9, 3.1, 2.2);
+  /* ---------------- 灯光：只有一盏主光 ---------------- */
+  /**
+   * 2D 化的铁律：**只留一个能定方向的灯**。
+   * toon 材质把 N·L 量化成三档，两盏以上方向光叠在一起，档位就被搅成一片灰，
+   * 色块就散了。所以掠射光、轮廓光全部删掉，只留主光 + 一点环境托底。
+   */
+  const key = new THREE.DirectionalLight(0xffffff, STAGE.light.key.intensity);
+  key.position.set(...STAGE.light.key.position);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.camera.near = 0.6;
@@ -814,56 +970,17 @@ export function mountTimelineStage(
   key.shadow.normalBias = 0.006;
   scene.add(key);
 
-  // 掠射光：几乎贴着盘面切过去，沟槽全靠它显形
-  const graze = new THREE.DirectionalLight(0xfff8ee, 1.8);
-  graze.position.set(-3.6, 0.62, 0.9);
-  scene.add(graze);
+  // 环境托底：均匀的底光，只负责让暗部不糊成一片死黑
+  const ambient = new THREE.AmbientLight(0xffffff, STAGE.light.ambient);
+  scene.add(ambient);
 
-  // 轮廓光：从右后方轻轻擦过盘缘
-  const rim = new THREE.DirectionalLight(0xffe9d2, 1.3);
-  rim.position.set(2.6, 0.9, -2.2);
-  scene.add(rim);
-
-  const fill = new THREE.HemisphereLight(0xffffff, 0xe4e0d7, 0.85);
-  scene.add(fill);
-
-  /* ---------------- 后处理：轻微景深 ---------------- */
-  let composer: EffectComposer | null = null;
-  let bokeh: BokehPass | null = null;
-
-  /** BokehPass 的 uniforms 在类型定义里是 object，这里补一个最小形状 */
-  type BokehUniforms = { focus: { value: number }; aspect: { value: number } };
-  const bokehUniforms = () => (bokeh ? (bokeh.uniforms as unknown as BokehUniforms) : null);
-
-  if (STAGE.dof.enabled) {
-    try {
-      composer = new EffectComposer(renderer);
-      composer.addPass(new RenderPass(scene, camera));
-      bokeh = new BokehPass(scene, camera, {
-        focus: 1.7,
-        aperture: STAGE.dof.aperture,
-        maxblur: STAGE.dof.maxBlur,
-      });
-      composer.addPass(bokeh);
-      composer.addPass(new OutputPass());
-    } catch {
-      composer = null;
-      bokeh = null;
-    }
-  }
-
-  /* ---------------- 渲染调度 ---------------- */
+  /* ---------------- 渲染调度：直接渲染，无后处理 ---------------- */
   const resize = () => {
     const w = host.clientWidth;
     const h = host.clientHeight;
     if (!w || !h) return;
     placeCamera();
     renderer.setSize(w, h, false);
-    composer?.setSize(w, h);
-    if (bokeh) {
-      const u = bokehUniforms();
-      if (u) u.aspect.value = w / h;
-    }
     requestRender();
   };
 
@@ -968,18 +1085,7 @@ export function mountTimelineStage(
 
   const renderFrame = () => {
     if (needsRender) {
-      const u = bokehUniforms();
-      if (u) {
-        // 对焦在针尖上：那是「正在读的那一条」
-        const tip = new THREE.Vector3(
-          Math.cos(arm.value) * STAGE.arm.length,
-          0.01,
-          -Math.sin(arm.value) * STAGE.arm.length,
-        ).add(armRoot.position);
-        u.focus.value = tip.distanceTo(camera.position);
-      }
-      if (composer) composer.render();
-      else renderer.render(scene, camera);
+      renderer.render(scene, camera);
       needsRender = false;
 
       // 首帧出来之后再淡入，避免贴图还在烘焙时先黑一下
@@ -1006,8 +1112,8 @@ export function mountTimelineStage(
       const target = ringTarget[view.index];
       const line = view.line.material;
       const glow = view.glow.material;
-      const lineTo = 0.08 + target * 0.5;
-      const glowTo = target * 0.075;
+      const lineTo = 0.34 + target * 0.55;
+      const glowTo = target * 0.06;
       if (Math.abs(line.opacity - lineTo) > 0.0015) {
         line.opacity += (lineTo - line.opacity) * Math.min(1, dt * 9);
         animating = true;
@@ -1109,7 +1215,6 @@ export function mountTimelineStage(
         else material?.dispose();
       });
       scene.environment?.dispose();
-      composer?.dispose();
       renderer.dispose();
       canvas.remove();
     },

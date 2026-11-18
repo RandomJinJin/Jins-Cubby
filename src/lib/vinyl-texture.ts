@@ -1,13 +1,11 @@
 /**
- * 黑胶的贴图与环境光。
+ * 黑胶的贴图。
  *
  * 全部用「唱片单位」绘制（半径 = 1，圆心在纹理中心），几何侧只负责把
  * 贴图贴到盘面上，因此年轮半径、沟槽、label 三者天然对齐。
  *
- * 三张盘面贴图各管一件事：
- * - color：几乎纯黑的底色 + 极淡的年轮压痕
- * - roughness：微米级不均匀的粗糙度，制造「整片反光里带碎」的观感
- * - normal：同心沟槽的法线，掠射光下才读得出来
+ * 2D 化之后只用得上 color 一张：盘面是一块平涂的墨，明暗交给几何色块，
+ * 不再需要 roughness / normal 去「算」反光。
  */
 
 import { DISC } from './timeline-model';
@@ -39,64 +37,34 @@ const smoothstep = (edge0: number, edge1: number, x: number) => {
 function drawColor(ringRadii: number[]): HTMLCanvasElement {
   const size = 1024;
   const [canvas, ctx] = makeCanvas(size);
-  const rand = rng(20261113);
-  const between = (a: number, b: number) => a + rand() * (b - a);
 
-  // 底色：右上略亮，四周压到近黑
-  const bg = ctx.createRadialGradient(0.34, -0.42, 0.02, 0, 0, 1);
-  bg.addColorStop(0, '#131316');
-  bg.addColorStop(0.45, '#0d0d0f');
-  bg.addColorStop(1, '#070708');
-  ctx.fillStyle = bg;
+  // 丝网印刷的墨版：整盘就是一块平涂的墨，没有渐变、没有噪点、没有拉丝。
+  // 任何一点「不均匀」到了屏幕上都会读成写实，2D 化第一步就是把它们擦掉。
+  ctx.fillStyle = '#151515';
   ctx.beginPath();
   ctx.arc(0, 0, 1, 0, Math.PI * 2);
   ctx.fill();
 
-  // 年轮压痕：一条极淡的宽带 + 一条细线，动态高亮叠在上面
+  // 年轮压痕：只剩一条极淡的细线，只负责交代位置，不承担明暗
   for (const r of ringRadii) {
-    ctx.strokeStyle = `rgba(236, 232, 224, ${0.016})`;
-    ctx.lineWidth = 0.052;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(240, 236, 228, 0.05)';
+    ctx.strokeStyle = 'rgba(245, 244, 241, 0.085)';
     ctx.lineWidth = 0.0022;
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // 细碎拉丝：极短的低透明弧线，越靠近外圈越密
-  for (let i = 0; i < 900; i++) {
-    const r = between(0.36, 0.985);
-    const a1 = between(0, Math.PI * 2);
-    const len = between(0.01, 0.09);
-    ctx.strokeStyle = `rgba(232, 228, 220, ${between(0.008, 0.03).toFixed(3)})`;
-    ctx.lineWidth = between(0.0008, 0.0035);
-    ctx.beginPath();
-    ctx.arc(0, 0, r, a1, a1 + len);
-    ctx.stroke();
-  }
-
-  // 导出区/导入区的两道亮边，给盘缘一点交代
-  ctx.strokeStyle = 'rgba(236, 232, 224, 0.1)';
+  // 导入区 / 导出区：两道线，盘面到此为止
+  ctx.strokeStyle = 'rgba(245, 244, 241, 0.13)';
   ctx.lineWidth = 0.003;
   ctx.beginPath();
   ctx.arc(0, 0, 0.955, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(236, 232, 224, 0.07)';
+  ctx.strokeStyle = 'rgba(245, 244, 241, 0.09)';
   ctx.lineWidth = 0.002;
   ctx.beginPath();
   ctx.arc(0, 0, 0.372, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // 盘缘收边
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-  ctx.lineWidth = 0.004;
-  ctx.beginPath();
-  ctx.arc(0, 0, 0.998, 0, Math.PI * 2);
   ctx.stroke();
 
   return canvas;
