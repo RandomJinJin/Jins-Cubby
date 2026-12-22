@@ -1,0 +1,676 @@
+---
+/**
+ * Orbit Timeline：圆心 + 同心轨道 + 沿轨道运行的事件节点。
+ *
+ * 结构、样式与动效移植自 OrbitTimeline 组件，改写成 Astro + 原生 TS，
+ * 不引入 React / Tailwind。页面固定浅色黑白主题。
+ */
+
+import { TIMELINE, type TimelineYear } from '../../config/timeline';
+import { DEFAULT_CONFIG } from '../../iridescence/config';
+import { compileVars } from '../../iridescence/style';
+
+interface Props {
+  /** 年份从内圈到外圈排列 */
+  data?: TimelineYear[];
+  /** 轨道速度倍率，0 停止 */
+  speed?: number;
+  /** alternate 让奇偶轨道反向旋转 */
+  direction?: 'same' | 'alternate';
+  /** 显示轨道顶部的年份标签 */
+  showYears?: boolean;
+  /** 挂载时播放由内向外的生长动画 */
+  intro?: boolean;
+}
+
+const {
+  data = TIMELINE,
+  speed = 1,
+  direction = 'same',
+  showYears = true,
+  intro = true,
+} = Astro.props;
+
+interface FlatEvent {
+  index: number;
+  yi: number;
+  ei: number;
+  a0: number;
+  year: number | string;
+  date: string;
+  title: string;
+  description: string;
+}
+
+const flat: FlatEvent[] = [];
+data.forEach((y, yi) => {
+  const n = Math.max(1, y.events.length);
+  y.events.forEach((ev, ei) => {
+    flat.push({
+      index: flat.length,
+      yi,
+      ei,
+      a0: yi * 1.3 + 0.4 + ei * ((Math.PI * 2) / n),
+      year: y.year,
+      date: ev.date ?? '',
+      title: ev.title,
+      description: ev.description ?? '',
+    });
+  });
+});
+/** 圆心沿用炫彩遮罩的双层反向色带与旋转时长，配色换成更浅的紫 / 绿 / 蓝科技色板 */
+const iridVars = compileVars({
+  ...DEFAULT_CONFIG,
+  palette: ['#f6f6fc', '#c2adff', '#86e3cf', '#8ab6ff', '#ebe4ff'],
+  paletteAlt: ['#f6f6fc', '#8ab6ff', '#86e3cf', '#c2adff', '#ebe4ff'],
+  size: '100%',
+  shape: 'circle',
+  radius: '50%',
+  blur: 2.5,
+  feather: 0,
+});
+const iridStyle = Object.entries(iridVars)
+  .map(([key, value]) => `${key}:${value}`)
+  .join(';');
+---
+
+<div
+  class="ot-root"
+  data-orbit-timeline
+  data-theme="light"
+  data-speed={speed}
+  data-direction={direction}
+  data-show-years={showYears ? 'true' : 'false'}
+  data-intro={intro ? 'true' : 'false'}
+  role="region"
+  aria-label="时间线"
+>
+  {data.map((_, i) => (
+    <div
+      class:list={['ot-orbit', intro && 'ot-hidden']}
+      data-orbit
+      data-year-index={i}
+    >
+      <i class="ot-ln"></i>
+      <i class="ot-ac"></i>
+    </div>
+  ))}
+
+  {data.map((y, i) => (
+    <button
+      type="button"
+      class:list={['ot-year', intro && 'ot-hidden']}
+      data-year-index={i}
+    >
+      {y.year}
+    </button>
+  ))}
+
+  <i class="ot-emit" aria-hidden="true"></i>
+  <i class="ot-emit ot-emit-2" aria-hidden="true"></i>
+  <i class="ot-emit ot-emit-3" aria-hidden="true"></i>
+
+  <div class="ot-core" data-core aria-hidden="true" style={iridStyle}>
+    <div class="ot-core-fill">
+      <span class="ot-irid"></span>
+      <span class="ot-irid ot-irid-alt"></span>
+    </div>
+    <div class="ot-core-gloss"></div>
+    <div class="ot-core-shine"></div>
+  </div>
+
+  {flat.map((f) => (
+    <button
+      type="button"
+      class:list={['ot-node', intro && 'ot-hidden']}
+      data-node
+      data-index={f.index}
+      data-year-index={f.yi}
+      data-event-index={f.ei}
+      data-a0={f.a0}
+      data-date={f.date}
+      data-year={f.year}
+      data-title={f.title}
+      data-description={f.description}
+      aria-label={`${f.title}，${f.date ? `${f.date} ` : ''}${f.year}`}
+      aria-pressed="false"
+    >
+      <span class="ot-dot" aria-hidden="true"></span>
+    </button>
+  ))}
+
+  <div
+    class="ot-card"
+    data-card
+    role="dialog"
+    aria-label="时间线条目"
+    aria-live="polite"
+    aria-hidden="true"
+    inert
+  >
+    <div class="ot-card-meta">
+      <span data-card-meta></span>
+      <span data-card-count></span>
+    </div>
+    <h2 class="ot-card-title" data-card-title></h2>
+    <p class="ot-card-text" data-card-text></p>
+    <div class="ot-card-nav">
+      <button type="button" data-step="-1">← 上一条</button>
+      <button type="button" data-step="1">下一条 →</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  @property --ot-k {
+    syntax: '<number>';
+    inherits: false;
+    initial-value: 1;
+  }
+  @property --ot-rr {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+  }
+
+  .ot-root,
+  .ot-root *,
+  .ot-root *::before,
+  .ot-root *::after {
+    box-sizing: border-box;
+  }
+
+  .ot-root {
+    --ot-glow: 0.6;
+    --ot-ac: #1a1a1a;
+    --ot-on-ac: #ffffff;
+    --ot-bg: var(--bg, #f5f5f5);
+    --ot-fg: 26, 26, 26;
+
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 360px;
+    overflow: hidden;
+    background: var(--ot-bg);
+    color: rgb(var(--ot-fg));
+    color-scheme: light;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 脚本完成首次布局前先藏起来，避免节点聚在左上角闪一下 */
+  .ot-root:not(.ot-ready) .ot-orbit,
+  .ot-root:not(.ot-ready) .ot-year,
+  .ot-root:not(.ot-ready) .ot-core,
+  .ot-root:not(.ot-ready) .ot-emit,
+  .ot-root:not(.ot-ready) .ot-node {
+    visibility: hidden;
+  }
+
+  /* ------------------------------------------------------------------ 轨道 */
+
+  .ot-orbit {
+    --ot-rw: 1.25px;
+    --ot-g0: 0deg;
+    --ot-g1: 0deg;
+
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    border-radius: 50%;
+    pointer-events: none;
+    transform: translate(-50%, -50%) scale(var(--ot-s, 1));
+    opacity: var(--ot-o, 1);
+    transition:
+      opacity 0.5s,
+      transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .ot-orbit > i {
+    position: absolute;
+    inset: 0;
+    display: block;
+    border-radius: 50%;
+    transition: opacity 0.45s;
+    -webkit-mask:
+      radial-gradient(farthest-side, transparent calc(100% - var(--ot-rw)), #000 calc(100% - var(--ot-rw) + 0.25px), #000 100%),
+      conic-gradient(
+        from 0deg,
+        transparent var(--ot-g0),
+        #000 var(--ot-g1),
+        #000 calc(360deg - var(--ot-g1)),
+        transparent calc(360deg - var(--ot-g0))
+      );
+    -webkit-mask-composite: source-in;
+    mask:
+      radial-gradient(farthest-side, transparent calc(100% - var(--ot-rw)), #000 calc(100% - var(--ot-rw) + 0.25px), #000 100%),
+      conic-gradient(
+        from 0deg,
+        transparent var(--ot-g0),
+        #000 var(--ot-g1),
+        #000 calc(360deg - var(--ot-g1)),
+        transparent calc(360deg - var(--ot-g0))
+      );
+    mask-composite: intersect;
+  }
+
+  .ot-orbit .ot-ln {
+    background: conic-gradient(
+      from -70deg,
+      rgba(var(--ot-fg), 0.08),
+      rgba(var(--ot-fg), 0.18) 25%,
+      rgba(var(--ot-fg), 0.33) 50%,
+      rgba(var(--ot-fg), 0.18) 75%,
+      rgba(var(--ot-fg), 0.08)
+    );
+    filter: drop-shadow(0 -0.5px 0 rgba(255, 255, 255, 0.95)) drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.09));
+  }
+
+  .ot-orbit .ot-ac {
+    --ot-rw: 1.75px;
+    opacity: 0;
+    background: var(--ot-ac);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--ot-ac) 60%, transparent));
+  }
+
+  .ot-orbit.ot-on .ot-ac {
+    opacity: 1;
+  }
+
+  .ot-orbit.ot-on .ot-ln {
+    opacity: 0;
+  }
+
+  .ot-root.ot-focus .ot-orbit:not(.ot-on) .ot-ln {
+    opacity: 0.35;
+  }
+
+  .ot-orbit.ot-hidden {
+    --ot-s: 0.2;
+    --ot-o: 0;
+  }
+
+  /* ------------------------------------------------------------------ 年份 */
+
+  .ot-year {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    margin: 0;
+    padding: 2px 4px;
+    border: 0;
+    background: none;
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+    cursor: pointer;
+    font-family: var(--ot-year-font, var(--font-sans, ui-sans-serif, system-ui, sans-serif));
+    font-size: 12px;
+    font-weight: 300;
+    line-height: 1;
+    letter-spacing: 0.12em;
+    font-variant-numeric: lining-nums tabular-nums;
+    color: rgba(var(--ot-fg), 0.6);
+    transition:
+      color 0.35s,
+      opacity 0.6s;
+    z-index: 2;
+  }
+
+  .ot-year:hover {
+    color: rgba(var(--ot-fg), 0.9);
+  }
+
+  .ot-year:focus-visible,
+  .ot-node:focus-visible,
+  .ot-card button:focus-visible {
+    outline: 2px solid rgba(var(--ot-fg), 0.6);
+    outline-offset: 2px;
+  }
+
+  .ot-year.ot-on {
+    color: var(--ot-ac);
+    text-shadow: 0 0 4px color-mix(in srgb, var(--ot-ac) 45%, transparent);
+  }
+
+  .ot-root.ot-focus .ot-year:not(.ot-on) {
+    color: rgba(var(--ot-fg), 0.22);
+  }
+
+  .ot-year.ot-hidden {
+    opacity: 0;
+  }
+
+  .ot-root[data-show-years='false'] .ot-year {
+    display: none;
+  }
+
+  /* -------------------------------------------------------------------- 圆心 */
+
+  .ot-core {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    z-index: 1;
+    border-radius: 50%;
+    pointer-events: none;
+    background: #f1f1f5;
+    box-shadow:
+      0 1px 2px rgba(26, 26, 26, 0.06),
+      0 8px 18px -6px rgba(26, 26, 26, 0.22);
+    animation: ot-breathe 5s ease-in-out infinite;
+  }
+
+  .ot-core-fill {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    isolation: isolate;
+    border-radius: 50%;
+    background: #f1f1f5;
+  }
+
+  /* 与炫彩遮罩同一套双层反向 conic 色带，裁进圆心做成流动金属球 */
+  .ot-irid {
+    position: absolute;
+    inset: calc(var(--irid-bleed, 0.5) * -100%);
+    display: block;
+    background: var(--irid-grad);
+    filter: blur(var(--irid-blur, 2.5px));
+    mix-blend-mode: normal;
+    animation: ot-irid-spin var(--irid-spin, 9s) linear infinite;
+    will-change: transform;
+  }
+
+  .ot-irid-alt {
+    background: var(--irid-grad-alt);
+    opacity: var(--irid-alt-opacity, 0.55);
+    animation-duration: var(--irid-spin-alt, 13s);
+    animation-direction: reverse;
+  }
+
+  .ot-core-gloss {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at 32% 24%, rgba(255, 255, 255, 0.78) 0, rgba(255, 255, 255, 0.18) 26%, rgba(255, 255, 255, 0) 46%),
+      radial-gradient(circle at 70% 84%, rgba(86, 88, 116, 0.2) 0, rgba(86, 88, 116, 0) 62%);
+    box-shadow: none;
+  }
+
+  .ot-core-shine {
+    position: absolute;
+    left: 18%;
+    top: 10%;
+    width: 40%;
+    height: 24%;
+    border-radius: 50%;
+    transform: rotate(-20deg);
+    filter: blur(1px);
+    opacity: 0.5;
+    background: radial-gradient(ellipse at 50% 35%, rgba(255, 255, 255, 0.9) 0, rgba(255, 255, 255, 0.24) 50%, rgba(255, 255, 255, 0) 75%);
+  }
+
+  .ot-emit {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    z-index: 1;
+    width: var(--ot-rr);
+    height: var(--ot-rr);
+    border: 1px solid rgba(var(--ot-fg), 0.55);
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    transform: translate(-50%, -50%);
+    animation: ot-emit 4.2s cubic-bezier(0.25, 0.6, 0.35, 1) infinite;
+  }
+
+  .ot-emit-2 {
+    animation-delay: 1.4s;
+  }
+
+  .ot-emit-3 {
+    animation-delay: 2.8s;
+  }
+
+  @keyframes ot-emit {
+    0% {
+      --ot-rr: var(--ot-from);
+      opacity: 0;
+    }
+    30% {
+      opacity: 0.38;
+    }
+    75% {
+      opacity: 0.08;
+    }
+    100% {
+      --ot-rr: var(--ot-to);
+      opacity: 0;
+    }
+  }
+
+  @keyframes ot-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.03);
+    }
+  }
+
+  @keyframes ot-irid-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* -------------------------------------------------------------------- 节点 */
+
+  .ot-node {
+    --ot-k: 1;
+    --ot-ring: conic-gradient(
+      from -70deg,
+      rgba(var(--ot-fg), 0.1),
+      rgba(var(--ot-fg), 0.2) 25%,
+      rgba(var(--ot-fg), 0.36) 50%,
+      rgba(var(--ot-fg), 0.2) 75%,
+      rgba(var(--ot-fg), 0.1)
+    );
+
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 3;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    margin: -15px 0 0 -15px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    cursor: pointer;
+    color: rgba(var(--ot-fg), 0.8);
+    background: rgba(255, 255, 255, 0.55);
+    -webkit-backdrop-filter: blur(6px) saturate(1.2);
+    backdrop-filter: blur(6px) saturate(1.2);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      0 1px 2px rgba(0, 0, 0, 0.05),
+      0 6px 14px -8px rgba(0, 0, 0, 0.14);
+    transition:
+      color 0.3s,
+      opacity 0.35s,
+      box-shadow 0.3s,
+      background 0.3s,
+      --ot-k 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .ot-node::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    background: var(--ot-ring);
+    transition: opacity 0.3s;
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 1.1px), #000 calc(100% - 0.85px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 1.1px), #000 calc(100% - 0.85px));
+  }
+
+  .ot-node:hover {
+    color: rgba(var(--ot-fg), 1);
+  }
+
+  .ot-node:hover::before {
+    filter: brightness(1.6);
+  }
+
+  .ot-node .ot-dot {
+    position: relative;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .ot-root .ot-node.ot-on {
+    color: var(--ot-ac);
+    --ot-ring: var(--ot-ac);
+  }
+
+  .ot-root.ot-focus .ot-node:not(.ot-on) {
+    opacity: 0.28;
+  }
+
+  .ot-root .ot-node.ot-sel {
+    --ot-k: 1.3;
+    color: var(--ot-on-ac);
+    background: var(--ot-ac);
+    --ot-ring: var(--ot-ac);
+    box-shadow:
+      0 0 0 6px color-mix(in srgb, var(--ot-ac) 10%, transparent),
+      0 8px 18px -8px rgba(0, 0, 0, 0.35);
+  }
+
+  .ot-node.ot-hidden {
+    opacity: 0 !important;
+    --ot-k: 0.4;
+  }
+
+  /* -------------------------------------------------------------------- 卡片 */
+
+  .ot-card {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 4;
+    width: 268px;
+    padding: 16px 16px 14px;
+    border: 1px solid rgba(var(--ot-fg), 0.12);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--ot-bg) 78%, transparent);
+    -webkit-backdrop-filter: blur(16px) saturate(1.3);
+    backdrop-filter: blur(16px) saturate(1.3);
+    box-shadow: 0 24px 60px -28px rgba(0, 0, 0, 0.35);
+    text-align: left;
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+    pointer-events: none;
+    transition:
+      opacity 0.25s,
+      transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .ot-card.ot-open {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+
+  .ot-card-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ot-ac);
+  }
+
+  .ot-card-meta span:last-child {
+    color: rgba(var(--ot-fg), 0.4);
+  }
+
+  .ot-card-title {
+    margin: 10px 0 6px;
+    color: rgb(var(--ot-fg));
+    font-size: 17px;
+    font-weight: 650;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  .ot-card-text {
+    margin: 0;
+    color: rgba(var(--ot-fg), 0.62);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .ot-card-nav {
+    display: flex;
+    gap: 6px;
+    margin-top: 14px;
+  }
+
+  .ot-card-nav button {
+    flex: 1;
+    padding: 6px 8px;
+    border: 1px solid rgba(var(--ot-fg), 0.14);
+    border-radius: 8px;
+    appearance: none;
+    background: transparent;
+    color: rgba(var(--ot-fg), 0.75);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .ot-card-nav button:hover {
+    border-color: rgba(var(--ot-fg), 0.35);
+    color: rgb(var(--ot-fg));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ot-core,
+    .ot-core *,
+    .ot-emit {
+      animation: none !important;
+    }
+
+    .ot-emit {
+      display: none;
+    }
+
+    .ot-orbit,
+    .ot-year,
+    .ot-node,
+    .ot-card {
+      transition: none;
+    }
+  }
+</style>
+
+<script>
+  import '../../scripts/orbit-timeline';
+</script>
