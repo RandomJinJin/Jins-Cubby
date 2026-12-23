@@ -175,11 +175,6 @@ body::after {
   opacity: 1;
 }
 
-.home.is-net .actions {
-  opacity: 0;
-  pointer-events: none;
-}
-
 .site-foot {
   grid-row: 2;
   position: relative;
@@ -204,55 +199,6 @@ body::after {
   white-space: nowrap;
 }
 
-.actions {
-  justify-self: center;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  transition: opacity 0.3s ease;
-}
-
-.btn {
-  appearance: none;
-  border: 1px solid var(--fg);
-  border-radius: 0;
-  background: transparent;
-  color: var(--fg);
-  padding: 13px 22px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-  transition: background 0.2s ease, color 0.2s ease, opacity 0.2s ease;
-}
-
-.btn:hover {
-  background: var(--fg);
-  color: var(--bg);
-}
-
-.btn:focus-visible {
-  outline: 1px solid var(--fg);
-  outline-offset: 3px;
-}
-
-.btn:disabled {
-  opacity: 0.28;
-  pointer-events: none;
-}
-
-.btn-primary {
-  background: var(--fg);
-  color: var(--bg);
-}
-
-.btn-primary:hover {
-  background: transparent;
-  color: var(--fg);
-}
-
 .foot-note {
   justify-self: end;
   text-align: right;
@@ -271,16 +217,6 @@ body::after {
 
   .foot-note {
     justify-self: center;
-  }
-
-  .actions {
-    width: 100%;
-  }
-
-  .btn {
-    flex: 1;
-    padding: 14px 12px;
-    font-size: 10px;
   }
 }
 

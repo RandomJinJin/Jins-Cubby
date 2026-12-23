@@ -9,7 +9,34 @@ type Mode = 'die' | 'rolling' | 'settled' | 'unfolding' | 'net' | 'folding';
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const X_AXIS = new THREE.Vector3(1, 0, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const IDLE_AXIS = new THREE.Vector3(0.35, 1, 0).normalize();
+/** 拖拽旋转灵敏度：每像素位移对应的旋转弧度 */
+const DRAG_SENS = 0.006;
+/** 判定为「快速甩动」的松手速度阈值（像素/毫秒，约 550px/s） */
+const FLICK_SPEED = 0.55;
+/** 触发甩动所需的最小拖拽距离（像素），避免轻点误触 */
+const FLICK_MIN_TRAVEL = 24;
+/** 指针速度采样窗口（毫秒） */
+const VELOCITY_WINDOW = 100;
+/** 慢速拖拽松手后的惯性滑行：角速度上限（rad/s）与指数衰减系数 */
+const MAX_INERTIA = 10;
+const INERTIA_DAMPING = 3.4;
+
+interface PointerSample {
+  x: number;
+  y: number;
+  t: number;
+}
+
+interface FlickVelocity {
+  /** 水平速度（px/ms），向右为正 */
+  x: number;
+  /** 垂直速度（px/ms），向下为正 */
+  y: number;
+  /** 合速度大小（px/ms） */
+  speed: number;
+}
 /** 骰子在画面里的半尺寸，越大骰子越小 */
 const DIE_HALF = 1.62;
 /** 展开后像地图一样放大，只显示整张网的这一比例，其余靠指针贴边平移查看 */
@@ -79,8 +106,7 @@ export function mountDice(): void {
   const resultTitle = root.querySelector<HTMLElement>('[data-result-title]');
   const tip = root.querySelector<HTMLElement>('[data-tip]');
   const hint = document.querySelector<HTMLElement>('[data-hint]');
-  const rollBtn = document.querySelector<HTMLButtonElement>('[data-roll]');
-  if (!host || !result || !resultTitle || !rollBtn) return;
+  if (!host || !result || !resultTitle) return;
 
   const labels = new Map<number, HTMLElement>();
   root.querySelectorAll<HTMLElement>('[data-label]').forEach((el) => {
@@ -211,6 +237,12 @@ export function mountDice(): void {
   let downAt = 0;
   let pointerClientX = 0;
   let pointerClientY = 0;
+  /** 慢速拖拽松手后的惯性角速度（rad/s）：X 绕屏幕 X 轴、Y 绕屏幕 Y 轴 */
+  let angVelX = 0;
+  let angVelY = 0;
+  /** 最近一小段时间的指针轨迹，用于估算松手瞬间的甩动速度 */
+  let samples: PointerSample[] = [];
+  let throwTimeline: gsap.core.Timeline | null = null;
 
   const pointer = new THREE.Vector2(-2, -2);
   const raycaster = new THREE.Raycaster();
@@ -341,7 +373,6 @@ export function mountDice(): void {
   }
 
   function syncUI() {
-    rollBtn!.disabled = mode !== 'die';
     if (hint) {
       hint.textContent =
         mode === 'net'
@@ -350,7 +381,7 @@ export function mountDice(): void {
             ? '投掷中…'
             : mode === 'settled'
               ? '即将进入…'
-              : '拖动旋转 · 悬停查看页面 · 点击空白处展开';
+              : '拖动旋转 · 快速甩动随机前往 · 悬停查看页面 · 点击空白处展开';
     }
     root!.classList.toggle('is-net', mode === 'net');
     root!
@@ -409,6 +440,12 @@ export function mountDice(): void {
       hideTip();
       return;
     }
+    // 惯性滑行期间不响应悬停，避免面从指针下转走、提示闪烁
+    if (mode === 'die' && isInertiaSpinning()) {
+      setHover(null);
+      hideTip();
+      return;
+    }
     raycaster.setFromCamera(pointer, camera);
     const hit = raycaster.intersectObjects(faceMeshes, false)[0];
     const view = hit ? views[hit.object.userData.faceIndex as number] : null;
@@ -425,6 +462,36 @@ export function mountDice(): void {
     pointerClientY = event.clientY;
     pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  function pushSample(x: number, y: number) {
+    const now = performance.now();
+    samples.push({ x, y, t: now });
+    while (samples.length > 2 && now - samples[0].t > VELOCITY_WINDOW * 1.4) samples.shift();
+  }
+
+  /** 取最近窗口内的指针速度；停住片刻后再松手视为静止 */
+  function releaseVelocity(): FlickVelocity {
+    const now = performance.now();
+    const recent = samples.filter((s) => now - s.t <= VELOCITY_WINDOW);
+    if (recent.length < 2) return { x: 0, y: 0, speed: 0 };
+    const first = recent[0];
+    const last = recent[recent.length - 1];
+    if (now - last.t > 80) return { x: 0, y: 0, speed: 0 };
+    const dt = last.t - first.t;
+    if (dt <= 0) return { x: 0, y: 0, speed: 0 };
+    const x = (last.x - first.x) / dt;
+    const y = (last.y - first.y) / dt;
+    return { x, y, speed: Math.hypot(x, y) };
+  }
+
+  /** 慢速拖拽释放后的惯性是否还在明显旋转（期间不响应悬停） */
+  function isInertiaSpinning() {
+    return (
+      !dragging &&
+      !pointerDown &&
+      (Math.abs(angVelX) > 0.25 || Math.abs(angVelY) > 0.25)
+    );
   }
 
   function updateLabels() {
@@ -587,51 +654,56 @@ export function mountDice(): void {
     });
   }
 
-  function roll() {
-    if (mode !== 'die') return;
-    if (!ROLL_PAGES.length) return;
+  /** 快速甩动：继承甩动的方向与速度自旋，落定到某个面后前往随机页面 */
+  function throwDie(velocity: FlickVelocity) {
+    if (mode !== 'die' || !ROLL_PAGES.length) return;
 
     mode = 'rolling';
+    dragging = false;
+    angVelX = 0;
+    angVelY = 0;
     syncUI();
     setHover(null);
     hideTip();
     hideResult();
 
-    // 复位上一轮可能被标黑的面
+    // 复位上一轮可能被标黑的面，投掷时骰子变成纯白，不显示数字
     views.forEach((view) => {
       view.mesh.material.color.setRGB(1, 1, 1);
-    });
-
-    const page = ROLL_PAGES[Math.floor(Math.random() * ROLL_PAGES.length)];
-    const startQuaternion = group.quaternion.clone();
-    const endQuaternion = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(
-        (Math.random() - 0.5) * Math.PI * 2,
-        (Math.random() - 0.5) * Math.PI * 2,
-        (Math.random() - 0.5) * Math.PI * 2,
-      ),
-    );
-    const axis = new THREE.Vector3(
-      Math.random() - 0.5,
-      Math.random() - 0.5,
-      Math.random() - 0.5,
-    ).normalize();
-    const turns = 4 + Math.floor(Math.random() * 3);
-    const state = { t: 0 };
-    const spinQuaternion = new THREE.Quaternion();
-    const alignEase = gsap.parseEase('power2.inOut');
-    const spinEase = gsap.parseEase('power3.out');
-
-    // 投掷时骰子变成纯白，不显示数字
-    views.forEach((view) => {
       gsap.to(view.numberMesh.material, { opacity: 0, duration: 0.25, overwrite: true });
     });
 
+    const page = ROLL_PAGES[Math.floor(Math.random() * ROLL_PAGES.length)];
+    const speed = Math.max(velocity.speed, FLICK_SPEED);
+    const ux = velocity.x / velocity.speed;
+    const uy = velocity.y / velocity.speed;
+
+    // 甩得越快转得越快、转得越久；设上下限，既有速度感又不至于糊成一团
+    const spinSpeed = THREE.MathUtils.clamp(8 + speed * 18, 12, 44);
+    const spinDuration = THREE.MathUtils.clamp(1.05 + speed * 0.38, 1.1, 2.0);
+    const SETTLE = 0.55;
+    const DECAY = 2.6;
+    // 自旋轴在屏幕平面内、与甩动方向垂直：横向甩绕 Y 轴、纵向甩绕 X 轴，斜向甩合成轴
+    const axis = new THREE.Vector3(uy, ux, 0).normalize();
+    const startQuaternion = group.quaternion.clone();
+    const totalAngle = (spinSpeed * spinDuration) / (DECAY + 1);
+    const spinState = { t: 0 };
+    const settleState = { t: 0 };
+    const spinQuaternion = new THREE.Quaternion();
+    const settleFrom = new THREE.Quaternion();
+    const settleTarget = new THREE.Quaternion();
+    const settleNormal = new THREE.Vector3();
+    const alignQuaternion = new THREE.Quaternion();
+    const tmpNormal = new THREE.Vector3();
+
+    throwTimeline?.kill();
+
     const timeline = gsap.timeline({
       onComplete: () => {
+        throwTimeline = null;
         mode = 'settled';
         syncUI();
-        // 停下后把朝向相机的面染黑，标出随机落点
+        // 停下后把朝向相机的面染黑，标出落点
         const front = frontFace();
         if (front) {
           gsap.to(front.mesh.material.color, { r: 0, g: 0, b: 0, duration: 0.35, overwrite: true });
@@ -642,31 +714,73 @@ export function mountDice(): void {
         });
       },
     });
+    throwTimeline = timeline;
 
+    // 位移：朝甩动方向抛起再落回画面中心，落地轻弹一次
+    const drift = 0.28 + Math.min(speed, 2.2) * 0.12;
+    const hop = 0.3 + Math.min(speed, 2.2) * 0.1;
+    const airTime = THREE.MathUtils.clamp(0.85 + speed * 0.2, 0.9, 1.35);
     timeline
-      .addLabel('toss', 0)
-      .to(group.position, { y: 0.5, duration: 0.5, ease: 'power2.out' }, 'toss')
-      .to(group.position, { y: 0, duration: 0.95, ease: 'power2.in' }, 'toss+=0.5')
-      .to(group.position, { y: 0.06, duration: 0.1, ease: 'power1.out' }, 'toss+=1.35')
-      .to(group.position, { y: 0, duration: 0.16, ease: 'power2.in' }, 'toss+=1.45')
       .to(
-        state,
-        {
-          t: 1,
-          duration: 2.1,
-          ease: 'none',
-          onUpdate: () => {
-            group.quaternion.copy(startQuaternion).slerp(endQuaternion, alignEase(state.t));
-            spinQuaternion.setFromAxisAngle(axis, Math.PI * 2 * turns * spinEase(state.t));
-            group.quaternion.multiply(spinQuaternion);
-          },
+        group.position,
+        { x: ux * drift, y: -uy * drift + hop, duration: airTime * 0.38, ease: 'power2.out' },
+        0,
+      )
+      .to(group.position, { x: 0, y: 0, duration: airTime * 0.62, ease: 'power2.in' }, airTime * 0.38)
+      .to(group.position, { y: 0.06, duration: 0.1, ease: 'power1.out' }, airTime)
+      .to(group.position, { y: 0, duration: 0.16, ease: 'power2.in' }, airTime + 0.1);
+
+    // 自旋：角速度按 (1 - t)^DECAY 衰减，累计转角取积分，每帧连续推进
+    timeline.to(
+      spinState,
+      {
+        t: 1,
+        duration: spinDuration,
+        ease: 'none',
+        onUpdate: () => {
+          const angle = totalAngle * (1 - Math.pow(1 - spinState.t, DECAY + 1));
+          spinQuaternion.setFromAxisAngle(axis, angle);
+          group.quaternion.copy(startQuaternion).premultiply(spinQuaternion);
         },
-        'toss',
-      );
+      },
+      0,
+    );
+
+    // 末段：以自旋结束瞬间最朝向相机的面为落点，平滑转正到该面正对镜头
+    timeline.call(
+      () => {
+        spinQuaternion.setFromAxisAngle(axis, totalAngle);
+        settleFrom.copy(startQuaternion).premultiply(spinQuaternion);
+        let best = -Infinity;
+        for (const view of views) {
+          tmpNormal.copy(view.data.normal).applyQuaternion(settleFrom);
+          if (tmpNormal.z > best) {
+            best = tmpNormal.z;
+            settleNormal.copy(tmpNormal);
+          }
+        }
+        alignQuaternion.setFromUnitVectors(settleNormal, Z_AXIS);
+        settleTarget.copy(alignQuaternion).multiply(settleFrom);
+      },
+      undefined,
+      spinDuration,
+    );
+    timeline.to(
+      settleState,
+      {
+        t: 1,
+        duration: SETTLE,
+        ease: 'power2.out',
+        onUpdate: () => group.quaternion.copy(settleFrom).slerp(settleTarget, settleState.t),
+      },
+      spinDuration,
+    );
   }
 
   /** 从浏览器缓存（bfcache）返回时，把页面与骰子恢复到初始状态 */
   function resetDice() {
+    throwTimeline?.kill();
+    throwTimeline = null;
     if (hovered) {
       labels.get(hovered.data.number)?.classList.remove('is-active');
       hovered = null;
@@ -679,6 +793,9 @@ export function mountDice(): void {
 
     pointerDown = false;
     dragging = false;
+    angVelX = 0;
+    angVelY = 0;
+    samples = [];
     unfoldState.t = 0;
     idleSpin.mix = 1;
     applyHinges(0);
@@ -742,6 +859,10 @@ export function mountDice(): void {
     downAt = performance.now();
     lastX = event.clientX;
     lastY = event.clientY;
+    // 按住即停下惯性自转，并重新开始记录本次手势的速度采样
+    angVelX = 0;
+    angVelY = 0;
+    samples = [{ x: event.clientX, y: event.clientY, t: downAt }];
     updatePointer(event);
     canvas.setPointerCapture(event.pointerId);
     if (mode === 'net') updateHover();
@@ -776,13 +897,14 @@ export function mountDice(): void {
     travel += Math.abs(dx) + Math.abs(dy);
     lastX = event.clientX;
     lastY = event.clientY;
+    pushSample(event.clientX, event.clientY);
 
     if (mode === 'die' && travel > 4) {
       dragging = true;
       setHover(null);
       hideTip();
-      const qx = new THREE.Quaternion().setFromAxisAngle(X_AXIS, dy * 0.006);
-      const qy = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, dx * 0.006);
+      const qx = new THREE.Quaternion().setFromAxisAngle(X_AXIS, dy * DRAG_SENS);
+      const qy = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, dx * DRAG_SENS);
       group.quaternion.premultiply(qy).premultiply(qx);
     }
   });
@@ -791,8 +913,23 @@ export function mountDice(): void {
     if (!pointerDown) return;
     pointerDown = false;
     const quick = performance.now() - downAt < 500;
-    if (travel < 8 && quick) handleTap();
+    const wasDragging = dragging;
+    const velocity = releaseVelocity();
+    const currentMode = mode;
     dragging = false;
+
+    if (travel < 8 && quick) {
+      handleTap();
+    } else if (currentMode === 'die' && wasDragging) {
+      if (velocity.speed >= FLICK_SPEED && travel >= FLICK_MIN_TRAVEL) {
+        // 快速甩动：按甩动方向与速度投掷骰子并前往随机页面
+        throwDie(velocity);
+      } else {
+        // 慢速拖拽松手：按释放方向做惯性滑行，不跳转
+        angVelX = THREE.MathUtils.clamp(velocity.y * 1000 * DRAG_SENS, -MAX_INERTIA, MAX_INERTIA);
+        angVelY = THREE.MathUtils.clamp(velocity.x * 1000 * DRAG_SENS, -MAX_INERTIA, MAX_INERTIA);
+      }
+    }
     updateCursor();
     updatePointer(event);
     if (mode === 'die' || mode === 'net') updateHover();
@@ -810,10 +947,15 @@ export function mountDice(): void {
     hideTip();
   });
 
-  rollBtn.addEventListener('click', roll);
-
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && mode === 'net') fold();
+    if (mode !== 'die') return;
+    if (event.key !== ' ' && event.key !== 'Spacebar' && event.key !== 'Enter') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('a, button, input, textarea, select, [contenteditable]')) return;
+    event.preventDefault();
+    // 键盘兜底入口：没有指针操作时按空格 / 回车，朝右上方甩动一次
+    throwDie({ x: 0.9, y: -0.45, speed: Math.hypot(0.9, 0.45) });
   });
 
   const resizeObserver = new ResizeObserver(resize);
@@ -840,10 +982,23 @@ export function mountDice(): void {
     const now = performance.now();
     const delta = Math.min((now - clock.last) / 1000, 0.05);
     clock.last = now;
-    // 悬停到某个面时暂停自旋，否则目标面会从指针下转走，无法稳定点击
-    if (mode === 'die' && !dragging && !hovered) {
-      idleQuaternion.setFromAxisAngle(IDLE_AXIS, delta * 0.14 * idleSpin.mix);
-      group.quaternion.premultiply(idleQuaternion);
+    if (mode === 'die' && !dragging && !pointerDown) {
+      if (Math.abs(angVelX) > 0.001 || Math.abs(angVelY) > 0.001) {
+        // 慢速拖拽松手后的惯性滑行：沿释放方向继续旋转并指数衰减
+        const decay = Math.exp(-delta * INERTIA_DAMPING);
+        idleQuaternion.setFromAxisAngle(Y_AXIS, angVelY * delta);
+        group.quaternion.premultiply(idleQuaternion);
+        idleQuaternion.setFromAxisAngle(X_AXIS, angVelX * delta);
+        group.quaternion.premultiply(idleQuaternion);
+        angVelY *= decay;
+        angVelX *= decay;
+        if (Math.abs(angVelX) < 0.02) angVelX = 0;
+        if (Math.abs(angVelY) < 0.02) angVelY = 0;
+      } else if (!hovered) {
+        // 悬停到某个面时暂停自旋，否则目标面会从指针下转走，无法稳定点击
+        idleQuaternion.setFromAxisAngle(IDLE_AXIS, delta * 0.14 * idleSpin.mix);
+        group.quaternion.premultiply(idleQuaternion);
+      }
     }
     if (mode === 'net') {
       // 指针贴边时平滑移动整张网，像地图一样查看屏幕外的部分
