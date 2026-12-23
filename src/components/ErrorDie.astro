@@ -1,0 +1,158 @@
+---
+import * as THREE from 'three';
+import { buildIcosahedron } from '../lib/icosa';
+
+/**
+ * 404 页的静态二十面骰子。
+ *
+ * 几何来自与主页相同的 buildIcosahedron()，初始朝向也沿用主页的
+ * Euler(0.22, 0.55, 0.08)，只在构建时投影成静态 SVG：
+ * 纯黑白、无光照、无自转，线条是 1 单位细描边。
+ * 20 个面按到正面面的邻接距离交替标 4 / 0，形成 4 → 0 → 4 的同心层次。
+ */
+
+const FOV = 32;
+const VIEW = 320;
+const CAMERA_DISTANCE = 4.6;
+const DIGIT_SIZE = 0.32;
+const ORIENTATION = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.22, 0.55, 0.08));
+
+const model = buildIcosahedron();
+const faces = model.faces;
+
+const toWorld = (face: (typeof faces)[number], u: number, v: number) =>
+  new THREE.Vector3(u, v, 0)
+    .applyQuaternion(face.quaternion)
+    .add(face.center)
+    .applyQuaternion(ORIENTATION);
+
+const project = (point: THREE.Vector3) => {
+  const depth = CAMERA_DISTANCE - point.z;
+  const scale = VIEW / 2 / (depth * Math.tan(THREE.MathUtils.degToRad(FOV) / 2));
+  return { x: VIEW / 2 + point.x * scale, y: VIEW / 2 - point.y * scale };
+};
+
+const normalZ = faces.map((face) => face.normal.clone().applyQuaternion(ORIENTATION).z);
+
+// 邻接表：共享一条棱（两个顶点）的两个面相邻
+const neighbors = faces.map(() => [] as number[]);
+for (let i = 0; i < faces.length; i++) {
+  for (let j = i + 1; j < faces.length; j++) {
+    const shared = faces[i].vertexIndices.filter((index) =>
+      faces[j].vertexIndices.includes(index),
+    );
+    if (shared.length === 2) {
+      neighbors[i].push(j);
+      neighbors[j].push(i);
+    }
+  }
+}
+
+// 朝向镜头的那一面作为中心面，按 BFS 距离交替分配 4 / 0
+let frontIndex = 0;
+normalZ.forEach((z, index) => {
+  if (z > normalZ[frontIndex]) frontIndex = index;
+});
+const distance = new Array<number>(faces.length).fill(-1);
+distance[frontIndex] = 0;
+const queue = [frontIndex];
+while (queue.length) {
+  const current = queue.shift()!;
+  for (const next of neighbors[current]) {
+    if (distance[next] >= 0) continue;
+    distance[next] = distance[current] + 1;
+    queue.push(next);
+  }
+}
+
+interface VisibleFace {
+  points: string;
+  matrix: string;
+  digit: string;
+  depth: number;
+  corners: Array<{ x: number; y: number; vertex: number }>;
+}
+
+const visible: VisibleFace[] = faces
+  .map((face, index) => ({ face, index, nz: normalZ[index] }))
+  .filter((item) => item.nz > 0.001)
+  .map(({ face, index }) => {
+    const corners = face.localVertices.map((vertex, cornerIndex) => {
+      const projected = project(toWorld(face, vertex.x, vertex.y));
+      return {
+        x: Number(projected.x.toFixed(2)),
+        y: Number(projected.y.toFixed(2)),
+        vertex: face.vertexIndices[cornerIndex],
+      };
+    });
+    const center = project(toWorld(face, 0, 0));
+    const basisX = project(toWorld(face, 0.2, 0));
+    const basisY = project(toWorld(face, 0, 0.2));
+    const a = (basisX.x - center.x) / 0.2;
+    const b = (basisX.y - center.y) / 0.2;
+    const c = (basisY.x - center.x) / 0.2;
+    const d = (basisY.y - center.y) / 0.2;
+    return {
+      points: corners.map((corner) => `${corner.x},${corner.y}`).join(' '),
+      matrix: [a, b, c, d, center.x, center.y].map((value) => value.toFixed(3)).join(' '),
+      digit: distance[index] % 2 === 0 ? '4' : '0',
+      depth: CAMERA_DISTANCE - toWorld(face, 0, 0).z,
+      corners,
+    };
+  })
+  .sort((a, b) => b.depth - a.depth);
+
+// 所有可见棱去重后合成一条路径，避免共享边被重复描粗
+const edgeMap = new Map<string, [VisibleFace['corners'][number], VisibleFace['corners'][number]]>();
+for (const face of visible) {
+  for (let i = 0; i < face.corners.length; i++) {
+    const from = face.corners[i];
+    const to = face.corners[(i + 1) % face.corners.length];
+    const key = from.vertex < to.vertex ? `${from.vertex}-${to.vertex}` : `${to.vertex}-${from.vertex}`;
+    if (!edgeMap.has(key)) edgeMap.set(key, [from, to]);
+  }
+}
+const edgePath = [...edgeMap.values()]
+  .map(([from, to]) => `M${from.x} ${from.y}L${to.x} ${to.y}`)
+  .join('');
+---
+
+<svg
+  class="error-die"
+  viewBox={`0 0 ${VIEW} ${VIEW}`}
+  xmlns="http://www.w3.org/2000/svg"
+  role="img"
+  aria-label="由 4 和 0 组成的二十面骰子"
+>
+  <g fill="#fff">
+    {visible.map((face) => <polygon points={face.points} />)}
+  </g>
+  <path
+    d={edgePath}
+    fill="none"
+    stroke="#000"
+    stroke-width="1"
+    vector-effect="non-scaling-stroke"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <g
+    fill="#000"
+    font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
+    font-size={DIGIT_SIZE}
+    font-weight="500"
+    text-anchor="middle"
+    dominant-baseline="central"
+  >
+    {visible.map((face) => <text transform={`matrix(${face.matrix})`}>{face.digit}</text>)}
+  </g>
+</svg>
+
+<style>
+  .error-die {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+</style>

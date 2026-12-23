@@ -1,24 +1,129 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import SiteHeader from '../components/SiteHeader.astro';
+import ErrorDie from '../components/ErrorDie.astro';
 ---
 
-<BaseLayout title="404 · 今斤" description="页面不存在。" scroll>
-  <div class="doc">
-    <SiteHeader crumbs={[{ label: '404' }]} />
-
-    <main class="doc-main">
-      <p class="doc-kicker mono">Not Found</p>
-      <h1 class="doc-title">404</h1>
-
-      <div class="doc-prose">
-        <p>这一面没有被分配到任何页面。</p>
-        <p>
-          <a class="doc-link" href="/">回到主站</a>
-        </p>
-      </div>
-
-      <p class="doc-foot mono">randomjin.top / 404</p>
-    </main>
-  </div>
+<BaseLayout title="404 · 今斤" description="页面不存在。">
+  <main class="notfound">
+    <div class="notfound-stage">
+      <a class="notfound-die" href="/" aria-label="404，回到主页">
+        <ErrorDie />
+      </a>
+      <p class="notfound-meta mono">404 / Not Found</p>
+      <a class="notfound-home mono" href="/">回到主页</a>
+    </div>
+  </main>
 </BaseLayout>
+
+<style is:global>
+  html,
+  body {
+    background: #fff;
+    color: #000;
+  }
+
+  body::after {
+    display: none;
+  }
+
+  ::selection {
+    background: #000;
+    color: #fff;
+  }
+</style>
+
+<style>
+  .notfound {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    padding: 24px;
+  }
+
+  .notfound-stage {
+    position: relative;
+    display: flex;
+    justify-content: center;
+  }
+
+  .notfound-die {
+    display: block;
+    width: clamp(200px, 22vw, 250px);
+    line-height: 0;
+    text-decoration: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .notfound-die:hover :global(.error-die) {
+    animation: notfound-shake 0.4s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+  }
+
+  .notfound-die:focus-visible {
+    outline: 1px solid #000;
+    outline-offset: 12px;
+  }
+
+  .notfound-meta,
+  .notfound-home {
+    position: absolute;
+    left: 50%;
+    margin: 0;
+    color: #000;
+    white-space: nowrap;
+    transform: translateX(-50%);
+  }
+
+  .notfound-meta {
+    top: calc(100% + 16px);
+    font-size: 10px;
+    letter-spacing: 0.22em;
+  }
+
+  .notfound-home {
+    top: calc(100% + 42px);
+    padding-bottom: 3px;
+    font-size: 10px;
+    letter-spacing: 0.16em;
+    text-decoration: none;
+    border-bottom: 1px solid #000;
+    transition: background 0.18s ease, color 0.18s ease;
+  }
+
+  .notfound-home:hover {
+    background: #000;
+    color: #fff;
+  }
+
+  .notfound-home:focus-visible {
+    outline: 1px solid #000;
+    outline-offset: 4px;
+  }
+
+  @keyframes notfound-shake {
+    0%,
+    100% {
+      transform: translate3d(0, 0, 0) rotate(0deg);
+    }
+    18% {
+      transform: translate3d(-1.8px, 0.8px, 0) rotate(-1.3deg);
+    }
+    36% {
+      transform: translate3d(1.8px, -0.8px, 0) rotate(1.1deg);
+    }
+    54% {
+      transform: translate3d(-1.2px, 0.4px, 0) rotate(-0.7deg);
+    }
+    72% {
+      transform: translate3d(0.8px, -0.2px, 0) rotate(0.4deg);
+    }
+    88% {
+      transform: translate3d(-0.3px, 0, 0) rotate(-0.15deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .notfound-die:hover :global(.error-die) {
+      animation: none;
+    }
+  }
+</style>
